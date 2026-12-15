@@ -1,0 +1,461 @@
+.notes {
+  --gutter: clamp(22px, 3.3cqw, 52px);
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+  container-type: inline-size;
+}
+
+.toolbar,
+.format,
+.modes,
+.actions,
+.sync,
+.retry {
+  display: flex;
+  align-items: center;
+}
+
+.toolbar {
+  min-width: 0;
+  gap: 16px;
+  padding: 10px 24px;
+  border-bottom: 1px solid var(--line);
+  justify-content: space-between;
+}
+
+.actions {
+  margin-left: auto;
+  gap: 15px;
+}
+
+.format {
+  min-width: 0;
+  gap: 2px;
+  overflow: auto;
+  scrollbar-width: none;
+}
+
+.format button,
+.modes button {
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: color-mix(in srgb, var(--text) 50%, var(--muted));
+  min-width: 32px;
+  height: 31px;
+  flex: none;
+}
+
+.format button:nth-child(4),
+.format button:nth-child(7) {
+  margin-left: 10px;
+  position: relative;
+}
+
+.format button:nth-child(4)::before,
+.format button:nth-child(7)::before {
+  content: '';
+  position: absolute;
+  right: calc(100% + 5px);
+  height: 16px;
+  width: 1px;
+  background: var(--line);
+}
+
+.toolbar button:enabled:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.toolbar button:focus-visible,
+.preview:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.format button:disabled {
+  opacity: 0.45;
+}
+
+.modes {
+  padding: 2px;
+  gap: 2px;
+  border-radius: 8px;
+  background-color: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.modes button {
+  height: 26px;
+  min-width: 30px;
+  color: var(--muted);
+  border-radius: 5px;
+}
+
+.modes button[aria-pressed='true'] {
+  color: var(--accent);
+  background-color: var(--bg);
+  box-shadow:
+    0 1px 4px #1716341a,
+    0 0 0 1px #1716340d;
+}
+
+.sync,
+.retry,
+.limit {
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 480;
+  white-space: nowrap;
+}
+
+.sync[data-error='true'],
+.limit {
+  color: var(--danger);
+}
+
+.sync span {
+  max-width: 25cqw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.retry {
+  flex-shrink: 0;
+  padding: 6px;
+  border-radius: 6px;
+  color: var(--accent);
+}
+
+.limit {
+  padding: 8px 24px;
+  background: color-mix(in srgb, var(--danger) 6%, var(--bg));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .spin {
+    animation: turn 1.2s linear infinite;
+  }
+  @keyframes turn {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+}
+
+.loading {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.body[data-mode='split'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.body[data-mode='split'] .editor {
+  border-right: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 45%, var(--bg));
+}
+
+.editor,
+.preview {
+  min-width: 0;
+  min-height: 0;
+}
+
+.editor :global(.cm-editor) {
+  height: 100%;
+  outline: none;
+}
+
+.editor :global(.cm-scroller) {
+  overflow: auto;
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: 14px;
+  line-height: 1.83;
+  overscroll-behavior: contain;
+}
+
+.editor :global(.cm-content) {
+  padding: 32px var(--gutter) 72px;
+  caret-color: var(--accent);
+  letter-spacing: 0;
+  max-width: 880px;
+  margin: 0 auto;
+}
+
+.editor :global(.cm-line) {
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+
+.editor :global(.cm-content) ::selection {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.editor :global(.cm-placeholder),
+.placeholder {
+  color: var(--muted);
+}
+
+.preview {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 32px max(var(--gutter), (100% - 780px) / 2) 72px;
+  font-size: 15px;
+  line-height: 1.76;
+  font-weight: 420;
+  letter-spacing: -0.012em;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+
+.preview > :first-child {
+  margin-top: 0;
+}
+
+.preview :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1.55em 0 0.5em;
+  font-weight: 680;
+  line-height: 1.42;
+  letter-spacing: -0.027em;
+}
+
+.preview h1 {
+  font-size: 1.76em;
+}
+.preview h2 {
+  font-size: 1.28em;
+}
+.preview h3 {
+  font-size: 1.13em;
+}
+.preview :is(h4, h5, h6) {
+  font-size: 1em;
+}
+.preview :is(p, ul, ol, blockquote, table, pre) {
+  margin: 0.72em 0;
+}
+.preview :is(ul, ol) {
+  padding-left: 1.55em;
+}
+.preview ul {
+  list-style-type: disc;
+}
+.preview ol {
+  list-style-type: decimal;
+}
+.preview li + li {
+  margin-top: 0.24em;
+}
+.preview :is(ul, ol) :is(ul, ol) {
+  margin-block: 0.2em;
+}
+.preview :global(.contains-task-list) {
+  padding-left: 0;
+}
+.preview :global(.task-list-item) {
+  list-style: none;
+}
+.preview input[type='checkbox'] {
+  appearance: none;
+  display: inline-grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  background: var(--bg);
+  border: 1.4px solid color-mix(in srgb, var(--muted) 52%, var(--line));
+  margin: 0 6px 0 0;
+  vertical-align: -0.12em;
+  border-radius: 4px;
+}
+
+.preview input:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.preview input:checked::after {
+  content: '';
+  width: 8px;
+  height: 4px;
+  border: solid white;
+  border-width: 0 0 1.7px 1.7px;
+  transform: translateY(-1px) rotate(-45deg);
+}
+
+.preview a {
+  color: var(--accent);
+  text-underline-offset: 3px;
+  text-decoration: underline;
+}
+
+.preview blockquote {
+  margin-inline: 0;
+  padding: 1px 16px;
+  border-inline-start: 3px solid var(--accent);
+  color: color-mix(in srgb, var(--text) 40%, var(--muted));
+}
+
+.preview code,
+.preview pre {
+  padding: 0.16em 0.35em;
+  border-radius: 4px;
+  font-size: 0.92em;
+  background: var(--surface);
+  font-family: 'SFMono-Regular', Consolas, monospace;
+}
+
+.preview pre {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: auto;
+}
+
+.preview pre code {
+  padding: 0;
+  font-size: inherit;
+}
+.preview table {
+  border-collapse: collapse;
+  display: block;
+  overflow-x: auto;
+}
+.preview :is(th, td) {
+  border: 1px solid var(--line);
+  padding: 6px 12px;
+}
+.preview th {
+  background: var(--surface);
+}
+.preview img {
+  max-width: 100%;
+  height: auto;
+}
+.preview hr {
+  margin: 24px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+@container (max-width: 759px) {
+  .toolbar {
+    gap: 10px;
+    padding: 8px 14px;
+  }
+  .actions {
+    gap: 8px;
+  }
+  .preview {
+    padding-top: 24px;
+    font-size: 15px;
+  }
+  .editor :global(.cm-content) {
+    padding-top: 24px;
+  }
+  .editor :global(.cm-scroller) {
+    font-size: 16px;
+    line-height: 1.72;
+  }
+  .modes button {
+    min-width: 33px;
+    height: 30px;
+  }
+  .format button {
+    min-width: 32px;
+    height: 36px;
+  }
+}
+
+@container (max-width: 535px) {
+  .toolbar {
+    padding-inline: 10px;
+    gap: 8px;
+  }
+  .format {
+    gap: 0;
+  }
+  .format button:nth-child(4),
+  .format button:nth-child(7) {
+    margin-left: 6px;
+  }
+  .format button:nth-child(4)::before,
+  .format button:nth-child(7)::before {
+    right: calc(100% + 2px);
+  }
+  .actions {
+    flex-shrink: 0;
+  }
+  .notes:not([data-compact='true']) .format + .actions .sync span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
+.notes[data-compact='true'] {
+  height: 100%;
+  overflow: hidden;
+}
+
+.notes[data-compact='true'] .toolbar {
+  flex: none;
+  padding: 5px 12px 5px 8px;
+  gap: 8px;
+}
+
+.notes[data-compact='true'] .format button {
+  min-width: 30px;
+  height: 32px;
+}
+
+.notes[data-compact='true'] .body {
+  flex: 1 1 0;
+  overflow: hidden;
+}
+
+.notes[data-compact='true'] .editor {
+  overflow: hidden;
+}
+
+.notes[data-compact='true'] .editor:focus-within {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.notes[data-compact='true'] .editor :global(.cm-scroller) {
+  height: 100%;
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+.notes[data-compact='true'] .editor :global(.cm-content),
+.notes[data-compact='true'] .preview {
+  padding: 14px 16px 32px;
+}
+
+@media (pointer: coarse) {
+  .notes[data-compact='true'] .editor :global(.cm-scroller) {
+    font-size: 16px;
+  }
+}
