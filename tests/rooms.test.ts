@@ -199,3 +199,85 @@ it('does not expose shared seed objects across server-rendered room snapshots', 
   expect(first.projects[0].roles).not.toBe(second.projects[0].roles)
   expect(first.members[0]).not.toBe(second.members[0])
 })
+
+it('refused subscriptions and writes cannot exhaust all demo slots or evict a real session', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(Date.now() + 7 * 24 * 3600000)
+  const preserved = randomUUID()
+  await write(preserved, comment)
+  expect((await write(preserved, comment, 'u5')).status).toBe(403)
+  for (let i = 0; i < 64; i++) {
+    const room = randomUUID()
+    const denied =
+      i % 2 ? events(request('events?actor=unknown&client=test', room)) : await write(room, comment, 'u5')
+    expect(denied.status).toBe(403)
+  }
+  expect((await read(preserved)).tasks[0].comments.at(-1)?.text).toBe(comment.text)
+  expect(board(request('board', randomUUID())).status).toBe(200)
+  expect(readdirSync(dir)).toEqual([])
+})
+
+function combined(room: string, client: string, actor = 'u1') {
+  const req = request('notes?project=orbit&actor=' + actor + '&client=' + client, room)
+  const result = notes(req)
+  expect(result.status).toBe(200)
+  const stream = result.body!.getReader()
+  async function next(board = false) {
+    const frame = new TextDecoder().decode((await stream.read()).value)
+    const prefix = board ? 'event: board\ndata: ' : 'data: '
+    expect(frame.startsWith(prefix)).toBe(true)
+    return JSON.parse(frame.slice(prefix.length))
+  }
+  return { stream, next }
+}
+
+it('shares one note connection for named board events, edits, presence, and disconnect', async () => {
+  const room = randomUUID()
+  const client = randomUUID()
+  const writer = combined(room, client)
+  const viewer = presence('u2', room)
+  expect((await viewer.next()).online).toEqual(['u1', 'u2'])
+  expect(markdown((await writer.next()).update)).toContain('Orbit')
+  const initial = await writer.next(true)
+  expect(initial.online).toEqual(['u1', 'u2'])
+  await write(room, comment)
+  expect((await writer.next(true)).revision).toBe(initial.revision + 1)
+  await viewer.next()
+  await sendNote(room, textUpdate('같이 편집'))
+  expect(markdown((await writer.next()).update)).toContain('같이 편집')
+  await writer.stream.cancel()
+  expect((await viewer.next()).online).toEqual(['u2'])
+}, 1500)
+
+it('replaces a duplicate client across note and board streams without leaving a ghost subscriber', async () => {
+  vi.useFakeTimers()
+  const room = randomUUID(),
+    client = randomUUID()
+  const old = combined(room, client)
+  await old.next()
+  const replacement = combined(room, client, 'u3')
+  expect(vi.getTimerCount()).toBe(1)
+  await replacement.next()
+  expect((await replacement.next(true)).online).toEqual(['u3'])
+  const ordinary = reader(events(request('events?actor=u2&client=' + client, room)))
+  expect((await ordinary.next()).online).toEqual(['u2'])
+  expect((await replacement.stream.read()).done).toBe(true)
+  expect(vi.getTimerCount()).toBe(1)
+  await ordinary.cancel()
+  expect(vi.getTimerCount()).toBe(0)
+  expect((await sendNote(room, textUpdate('계속'))).status).toBe(200)
+}, 1500)
+
+it('keeps the latest board revision and complete note independently during backpressure', async () => {
+  const room = randomUUID()
+  const initial = await read(room)
+  const slow = combined(room, randomUUID())
+  for (let i = 0; i < 4; i++) {
+    await sendNote(room, textUpdate('노트-' + i))
+    await write(room, comment)
+  }
+  await slow.next()
+  expect((await slow.next(true)).revision).toBe(initial.revision + 4)
+  const merged = markdown((await slow.next()).update)
+  for (let i = 0; i < 4; i++) expect(merged).toContain('노트-' + i)
+}, 1500)

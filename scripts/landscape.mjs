@@ -228,5 +228,5 @@ for (let p = 0; p < data.length; p += 3) {
   for (let j = 0; j < 3; j++) data[p + j] = Math.min(255, Math.max(0, data[p + j] + grain))
 }
 await sharp(data, { raw: { width: 2520, height: 396, channels: 3 } })
-  .webp({ quality: 92 })
+  .webp({ quality: 82, effort: 6, smartSubsample: true })
   .toFile('public/covers/ridge.webp')

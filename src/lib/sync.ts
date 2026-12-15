@@ -1,10 +1,10 @@
 'use client'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Board, Action } from './model'
 import { applyAction } from './reducer'
 
-export function useWorkspace(initial: Board, actor: string, room?: string) {
+export function useWorkspace(initial: Board, actor: string, room?: string, viaNotes = false) {
   const key = useMemo(() => ['board', room ?? 'workspace'], [room])
   const endpoint = room ? '/api/board?' + new URLSearchParams({ room }) : '/api/board'
   const cache = useQueryClient()
@@ -26,7 +26,26 @@ export function useWorkspace(initial: Board, actor: string, room?: string) {
       return local && (saving.current || local.revision > next.revision) ? local : next
     },
   })
+  const onBoardEvent = useCallback(
+    (event: MessageEvent<string> | null) => {
+      if (!event) {
+        setConnected(false)
+        setOnline([])
+        return
+      }
+      const { revision, online } = JSON.parse(event.data)
+      setConnected(true)
+      setOnline(online)
+      newest.current = revision
+      if (!saving.current && revision > (cache.getQueryData<Board>(key)?.revision ?? -1))
+        void cache.invalidateQueries({ queryKey: key })
+    },
+    [cache, key],
+  )
   useEffect(() => {
+    // A document stream also carries named board events. Do not reserve a second
+    // HTTP/1.1 connection for every notes tab.
+    if (viaNotes) return
     const client = crypto.randomUUID()
     const params = new URLSearchParams({ actor, client })
     if (room) params.set('room', room)
@@ -45,17 +64,12 @@ export function useWorkspace(initial: Board, actor: string, room?: string) {
       stream = source
       source.onmessage = (event) => {
         if (disposed || stream !== source) return
-        const { revision, online } = JSON.parse(event.data)
         delay = 1000
-        setConnected(true)
-        setOnline(online)
-        newest.current = revision
-        if (revision > (cache.getQueryData<Board>(key)?.revision ?? -1)) refresh()
+        onBoardEvent(event)
       }
       source.onerror = () => {
         if (disposed || stream !== source) return
-        setConnected(false)
-        setOnline([])
+        onBoardEvent(null)
         // A CONNECTING stream retries by itself. A terminal response needs a fresh EventSource.
         if (source.readyState === EventSource.CLOSED) {
           clearTimeout(timer)
@@ -75,10 +89,11 @@ export function useWorkspace(initial: Board, actor: string, room?: string) {
       disposed = true
       clearTimeout(timer)
       stream.close()
+      onBoardEvent(null)
       window.removeEventListener('online', resume)
       window.removeEventListener('focus', resume)
     }
-  }, [actor, cache, key, room])
+  }, [actor, cache, key, room, viaNotes, onBoardEvent])
   async function save(action: Action) {
     if (saving.current) throw Error('앞선 작업을 저장 중입니다. 잠시 후 다시 시도해 주세요.')
     saving.current = true
@@ -109,5 +124,5 @@ export function useWorkspace(initial: Board, actor: string, room?: string) {
         void cache.invalidateQueries({ queryKey: key })
     }
   }
-  return { board: board ?? initial, online, connected, save }
+  return { board: board ?? initial, online, connected, save, onBoardEvent }
 }

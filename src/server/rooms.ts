@@ -2,11 +2,12 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { BoardError } from '@/lib/reducer'
+import type { SendEvent } from './stream'
 
 type Connection = { actor: string; send: (data: string) => void; close: () => void }
 type Workspace = {
   clients: Map<string, Connection>
-  streams: Map<string, Set<ReadableStreamDefaultController<Uint8Array>>>
+  streams: Map<string, Set<SendEvent>>
   revision: number
   lastUsed: number
   db?: DatabaseSync
@@ -70,6 +71,7 @@ export function workspace(room?: string): Workspace {
 export function transaction<T>(
   room: string | undefined,
   file: 'board.sqlite' | 'notes.sqlite',
+  mode: 'read' | 'write',
   run: (db: DatabaseSync) => T,
 ): T {
   let { db } = workspace(room)
@@ -79,7 +81,8 @@ export function transaction<T>(
     db = new DatabaseSync(join(directory, file))
   }
   try {
-    db.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE')
+    db.exec('PRAGMA busy_timeout = 5000')
+    db.exec(mode === 'write' ? 'BEGIN IMMEDIATE' : 'BEGIN')
     try {
       const result = run(db)
       db.exec('COMMIT')
@@ -102,11 +105,19 @@ export function withRoom(request: Request, handle: (room: string | undefined) =>
   const values = new URL(request.url).searchParams.getAll('room')
   if (values.length > 1 || (values.length === 1 && !isDemoRoom(values[0])))
     return Response.json({ error: '체험 공간 주소가 올바르지 않습니다.' }, { status: 400 })
+  const room = values[0]?.toLowerCase()
+  const fresh = room !== undefined && !rooms.has(room)
+  let result: Response
   try {
-    return handle(values[0])
+    result = handle(room)
   } catch (error) {
-    if (error instanceof WorkspaceError || error instanceof BoardError)
-      return Response.json({ error: error.message }, { status: error.status })
-    throw error
+    if (!(error instanceof WorkspaceError || error instanceof BoardError)) throw error
+    result = Response.json({ error: error.message }, { status: error.status })
   }
+  // The handlers above are synchronous. A failed first request cannot have other subscribers.
+  if (fresh && !result.ok) {
+    rooms.get(room)?.db?.close()
+    rooms.delete(room)
+  }
+  return result
 }

@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import ExtendedFonts from './ExtendedFonts'
 import './globals.css'
 export const metadata: Metadata = {
   title: 'Fold · 팀 워크스페이스',
@@ -7,7 +8,10 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="ko" suppressHydrationWarning>
-      <body>{children}</body>
+      <body>
+        <ExtendedFonts />
+        {children}
+      </body>
     </html>
   )
 }

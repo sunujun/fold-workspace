@@ -143,6 +143,195 @@ describe('작업 상세 창', () => {
     ])
   })
 
+  it('combines a local toggle with an independently added remote check across multiple updates', async () => {
+    const { actions, refresh, onClose } = openEditor(task)
+    fireEvent.click(screen.getByRole('checkbox', { name: '출처 확인' }))
+    const extra = { id: 'other', text: '다른 멤버의 항목', done: false }
+    refresh({ checks: [...task.checks, extra], version: 4 })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('checkbox', { name: extra.text })).toBeTruthy()
+    change('체크리스트 항목 추가', '내 항목')
+    click('추가')
+    refresh({ checks: [...task.checks, { ...extra, done: true }], version: 5 })
+    click('변경사항 저장')
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(actions).toEqual([
+      {
+        type: 'update',
+        id: 'one',
+        version: 5,
+        fields: {
+          checks: [
+            { id: 'c', text: '출처 확인', done: true },
+            { id: 'other', text: '다른 멤버의 항목', done: true },
+            { id: expect.any(String), text: '내 항목', done: false },
+          ],
+        },
+      },
+    ])
+  })
+
+  it.each(['최신 내용 반영', '내 변경 유지'])(
+    'resolving a deleted check with %s keeps unrelated additions by both members',
+    async (decision) => {
+      const { actions, refresh, onClose } = openEditor(task)
+      fireEvent.click(screen.getByRole('checkbox', { name: '출처 확인' }))
+      change('체크리스트 항목 추가', '새 항목')
+      click('추가')
+      const extra = { id: 'other', text: '공유 항목', done: false }
+      refresh({ checks: [extra], version: 4 })
+      expect(screen.getByRole('alert').textContent).toContain('체크리스트')
+      click(decision)
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.getByRole('checkbox', { name: '새 항목' })).toBeTruthy()
+      expect(screen.getByRole('checkbox', { name: '공유 항목' })).toBeTruthy()
+      click('변경사항 저장')
+      await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+      const checks = [
+        extra,
+        ...(decision === '내 변경 유지' ? [{ id: 'c', text: '출처 확인', done: true }] : []),
+        { id: expect.any(String), text: '새 항목', done: false },
+      ]
+      expect(actions).toEqual([{ type: 'update', id: 'one', version: 4, fields: { checks } }])
+    },
+  )
+
+  it('does not submit a partially composed Korean input on an IME Enter event', () => {
+    const { actions } = openEditor(task)
+    change('체크리스트 항목 추가', '진행 주')
+    fireEvent.keyDown(screen.getByLabelText('체크리스트 항목 추가'), { key: 'Enter', keyCode: 229 })
+    expect(screen.queryByRole('checkbox', { name: '진행 주' })).toBeNull()
+    change('댓글', '한글 입려')
+    fireEvent.keyDown(screen.getByLabelText('댓글'), { key: 'Enter', ctrlKey: true, keyCode: 229 })
+    expect(actions).toHaveLength(0)
+  })
+
+  it('stops replaying local values once a teammate has saved the same title and check', async () => {
+    const { actions, refresh, onClose } = openEditor(task)
+    change('작업 제목', '공동 제목')
+    fireEvent.click(screen.getByRole('checkbox', { name: '출처 확인' }))
+    refresh({ title: '공동 제목', checks: [{ ...task.checks[0], done: true }], version: 4 })
+    refresh({ title: '최종 제목', checks: task.checks, version: 5 })
+    expect((screen.getByLabelText('작업 제목') as HTMLTextAreaElement).value).toBe('최종 제목')
+    expect((screen.getByRole('checkbox', { name: '출처 확인' }) as HTMLInputElement).checked).toBe(false)
+    change('우선순위', 'high')
+    click('변경사항 저장')
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(actions).toEqual([{ type: 'update', id: 'one', version: 5, fields: { priority: 'high' } }])
+  })
+
+  it('keeps edited fields, a checked item and unsent text when an optimistic update is rolled back', async () => {
+    let reject!: (error: Error) => void
+    const waiting = new Promise<void>((_, fail) => {
+      reject = fail
+    })
+    const props = {
+      board,
+      project,
+      actor: 'a',
+      task,
+      initialStatus: 'todo' as const,
+      onClose: vi.fn(),
+      onSave: () => waiting,
+    }
+    const view = render(<TaskEditor {...props} />)
+    change('작업 제목', '내 초안')
+    change('댓글', '아직 보낼 수 없어요')
+    fireEvent.click(screen.getByRole('checkbox', { name: '출처 확인' }))
+    click('변경사항 저장')
+    const optimistic = { ...task, title: '내 초안', checks: [{ ...task.checks[0], done: true }], version: 4 }
+    view.rerender(<TaskEditor {...props} task={optimistic} />)
+    reject(new Error('네트워크 오류'))
+    await screen.findByRole('alert')
+    view.rerender(<TaskEditor {...props} />)
+    expect((screen.getByLabelText('작업 제목') as HTMLTextAreaElement).value).toBe('내 초안')
+    expect((screen.getByLabelText('댓글') as HTMLTextAreaElement).value).toBe('아직 보낼 수 없어요')
+    expect((screen.getByRole('checkbox', { name: '출처 확인' }) as HTMLInputElement).checked).toBe(true)
+    click('취소')
+    click('계속 편집')
+    expect(props.onClose).not.toHaveBeenCalled()
+    expect((screen.getByRole('button', { name: '변경사항 저장' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('preserves copyable drafts and prevents all writes after the remote task is deleted', () => {
+    const onSave = vi.fn(async () => {})
+    const props = {
+      board,
+      project,
+      actor: 'a',
+      task,
+      initialStatus: 'todo' as const,
+      onClose: vi.fn(),
+      onSave,
+    }
+    const view = render(<TaskEditor {...props} />)
+    change('작업 제목', '남은 제목')
+    click('편집')
+    change('작업 설명', '남은 설명')
+    change('체크리스트 항목 추가', '남은 항목')
+    change('댓글', '남은 댓글')
+    view.rerender(<TaskEditor {...props} board={{ ...board, tasks: [] }} deleted />)
+    expect(screen.getByRole('alert').textContent).toContain('다른 멤버가 이 작업을 삭제했습니다.')
+    for (const [label, value] of [
+      ['작업 제목', '남은 제목'],
+      ['작업 설명', '남은 설명'],
+      ['체크리스트 항목 추가', '남은 항목'],
+      ['댓글', '남은 댓글'],
+    ]) {
+      const field = screen.getByLabelText(label) as HTMLInputElement
+      expect(field.value).toBe(value)
+      expect(field.readOnly).toBe(true)
+      expect(field.disabled).toBe(false)
+    }
+    for (const name of ['변경사항 저장', '작업 삭제', '댓글 등록', '추가']) {
+      expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true)
+      click(name)
+    }
+    fireEvent.keyDown(screen.getByLabelText('댓글'), { key: 'Enter', ctrlKey: true })
+    fireEvent.keyDown(screen.getByLabelText('작업 제목'), { key: 'Enter', metaKey: true })
+    expect(onSave).not.toHaveBeenCalled()
+    click('닫기')
+    click('저장하지 않고 닫기')
+    expect(props.onClose).toHaveBeenCalledOnce()
+  })
+
+  it('reports unsaved changes and pending writes to the navigation guard until unmount', async () => {
+    const onDirtyChange = vi.fn()
+    let finish!: () => void
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    const onClose = vi.fn()
+    const view = render(
+      <TaskEditor
+        board={board}
+        project={project}
+        actor="a"
+        task={task}
+        initialStatus="todo"
+        onClose={onClose}
+        onSave={() => pending}
+        onDirtyChange={onDirtyChange}
+      />,
+    )
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+    for (const label of ['작업 제목', '댓글', '체크리스트 항목 추가']) {
+      change(label, '작성 중')
+      expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+      change(label, label === '작업 제목' ? task.title : '')
+      expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+    }
+    click('작업 삭제')
+    click('삭제')
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+    finish()
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+    change('댓글', '아직 작성 중')
+    view.unmount()
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+  })
+
   it('requires a decision before overwriting a teammate’s edit to the same field', async () => {
     const { refresh, actions, onClose } = openEditor(task)
     change('작업 제목', '내 제목')

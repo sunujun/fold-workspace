@@ -750,3 +750,36 @@ input.date:hover {
     align-items: center;
   }
 }
+
+@media (pointer: coarse), (max-width: 580px) {
+  .header .icon,
+  .header .delete,
+  .check .delete,
+  .commentBox button {
+    min-width: 40px;
+    min-height: 40px;
+    opacity: 1;
+  }
+  .check label,
+  .newCheck input,
+  .newCheck button,
+  .footer button,
+  .choice,
+  .date {
+    min-height: 40px;
+  }
+  .choice select,
+  .date {
+    font-size: 16px;
+  }
+  .choice:has(select) {
+    width: 100%;
+  }
+  .check label,
+  .check label span {
+    min-width: 0;
+  }
+  .commentBox > div {
+    align-items: center;
+  }
+}

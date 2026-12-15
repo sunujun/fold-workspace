@@ -29,9 +29,8 @@ export function labelStyle(label: string): CSSProperties {
 export const filterDefault = { assignee: '', label: '', priority: '', status: '' }
 export type Filters = typeof filterDefault
 export function filterTasks(tasks: Task[], filters: Filters) {
-  return tasks.filter((t) =>
-    (Object.keys(filters) as (keyof Filters)[]).every((key) => !filters[key] || filters[key] === t[key]),
-  )
+  const fields = (Object.keys(filters) as (keyof Filters)[]).filter((key) => filters[key])
+  return fields.length ? tasks.filter((t) => fields.every((key) => filters[key] === t[key])) : tasks
 }
 export type SortMode = 'manual' | 'due' | 'priority'
 export function arrange(tasks: Task[], mode: SortMode) {
@@ -44,6 +43,7 @@ export function arrange(tasks: Task[], mode: SortMode) {
   )
 }
 export function smartSearch(board: Board, query: string) {
+  if (!query.trim()) return board.tasks
   const q = query.trim().toLowerCase().split(/\s+/)
   const members = new Map(board.members.map((m) => [m.id, m.name]))
   const projects = new Map(board.projects.map((p) => [p.id, p.name]))

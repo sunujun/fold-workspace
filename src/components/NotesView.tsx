@@ -30,7 +30,14 @@ import {
 import type { Project } from '@/lib/model'
 import styles from './NotesView.module.css'
 
-type Props = { project: Project; actor: string; canEdit: boolean; room?: string; compact?: boolean }
+type Props = {
+  project: Project
+  actor: string
+  canEdit: boolean
+  room?: string
+  compact?: boolean
+  onBoardEvent?: (event: MessageEvent<string> | null) => void
+}
 type SaveState = 'saved' | 'sending' | 'error'
 type Connection = 'connecting' | 'connected' | 'offline'
 type Mode = 'edit' | 'split' | 'preview'
@@ -49,23 +56,28 @@ function encode(bytes: Uint8Array) {
 function noteSession(
   { project, actor, canEdit, room }: { project: string; actor: string; canEdit: boolean; room?: string },
   onReady: (doc: Y.Doc) => void,
-  onText: (value: string) => void,
   onConnection: (value: Connection) => void,
   onSave: (value: SaveState) => void,
   onError: (description: string) => void,
+  onBoardEvent?: Props['onBoardEvent'],
 ) {
   const doc = new Y.Doc()
-  const content = doc.getText('content')
   const params = new URLSearchParams({ actor, project })
   if (room) params.set('room', room)
   const saveUrl = room ? '/api/notes?' + new URLSearchParams({ room }) : '/api/notes'
   const key = 'fold:notes:' + params
+  const subscription = new URLSearchParams(params)
+  if (onBoardEvent) subscription.set('client', crypto.randomUUID())
   const queue: Uint8Array[] = []
-  let stream: EventSource
+  const batchDelay = 180
+  let stream: EventSource | null = null
   let loaded = false
   let disposed = false
   let connected = false
-  let sending = false
+  let inFlightCount = 0
+  let attempt = 0
+  let encoded: string | undefined
+  let draftTimer: ReturnType<typeof setTimeout> | undefined
   let reconnectDelay = 1000
   let retryDelay = 1500
   let saveTimer: ReturnType<typeof setTimeout> | undefined
@@ -88,18 +100,28 @@ function noteSession(
     }
   }
 
-  function combine() {
-    return encode(queue.length === 1 ? queue[0] : Y.mergeUpdates(queue))
+  // Save the first edit immediately, then share a single encoding across storage and POST.
+  function checkpoint() {
+    clearTimeout(draftTimer)
+    draftTimer = undefined
+    if (!queue.length) return
+    if (!encoded) {
+      encoded = encode(queue.length === 1 ? queue[0] : Y.mergeUpdates(queue))
+      store(encoded)
+    }
+    return encoded
   }
 
-  // Keep edits made during a POST in the queue until their own request is acknowledged.
-  async function flush() {
+  async function flush(leaving = false) {
     clearTimeout(saveTimer)
     saveTimer = undefined
-    if (sending || !queue.length) return
-    sending = true
+    const update = checkpoint()
+    if (!update || (inFlightCount && (!leaving || queue.length === inFlightCount))) return
+    // On navigation we cannot wait for the first POST to settle. Yjs accepts duplicate
+    // operations, so the final request can carry the whole unacknowledged batch.
+    const request = ++attempt
     const count = queue.length
-    const update = combine()
+    inFlightCount = count
     const body = JSON.stringify({ actor, project, update })
     let retryable = true
     let message = '저장하지 못했습니다.'
@@ -114,12 +136,18 @@ function noteSession(
       })
       retryable = response.status >= 500 || response.status === 429
       const result = await response.json()
+      if (request !== attempt) return
       if (!response.ok || !result.ok) {
+        if (response.status === 400 && queue.length > count) {
+          inFlightCount = 0
+          return void flush()
+        }
         message = result.error || message
         throw new Error(message)
       }
     } catch {
-      sending = false
+      if (request !== attempt) return
+      inFlightCount = 0
       if (!disposed) {
         onError(message)
         onSave('error')
@@ -130,26 +158,32 @@ function noteSession(
       }
       return
     }
-    sending = false
+    inFlightCount = 0
     retryDelay = 1500
-    // A replacement editor may already own this key after navigation.
-    const ownsDraft = !disposed || savedDraft() === combine()
     queue.splice(0, count)
-    if (ownsDraft) store(queue.length ? combine() : null)
-    if (queue.length) void flush()
-    else if (!disposed) onSave('saved')
+    encoded = undefined
+    if (queue.length) return void flush()
+    // A replacement editor may already own this key after navigation.
+    if (!disposed || savedDraft() === update) store(null)
+    if (!disposed) onSave('saved')
   }
 
   function enqueue(bytes: Uint8Array) {
     queue.push(bytes)
-    store(combine())
-    onSave('sending')
-    if (!sending && !saveTimer) saveTimer = setTimeout(flush, 180)
+    encoded = undefined
+    if (queue.length === 1) checkpoint()
+    else if (!draftTimer) draftTimer = setTimeout(checkpoint, batchDelay)
+    if (!inFlightCount && !saveTimer) {
+      onSave('sending')
+      saveTimer = setTimeout(flush, batchDelay)
+    }
   }
 
   function disconnect() {
-    stream.close()
+    stream?.close()
+    stream = null
     connected = false
+    onBoardEvent?.(null)
     onConnection('offline')
     clearTimeout(connectTimer)
     connectTimer = setTimeout(connect, reconnectDelay)
@@ -160,8 +194,13 @@ function noteSession(
     clearTimeout(connectTimer)
     stream?.close()
     onConnection('connecting')
-    const source = new EventSource('/api/notes?' + params)
+    const source = new EventSource('/api/notes?' + subscription)
     stream = source
+    if (onBoardEvent) {
+      source.addEventListener('board', (event) => {
+        if (!disposed && source === stream) onBoardEvent(event)
+      })
+    }
     source.onerror = () => {
       if (!disposed && source === stream) disconnect()
     }
@@ -174,9 +213,11 @@ function noteSession(
         disconnect()
         return
       }
-      connected = true
-      reconnectDelay = 1000
-      onConnection('connected')
+      if (!connected) {
+        connected = true
+        reconnectDelay = 1000
+        onConnection('connected')
+      }
       if (!loaded) {
         loaded = true
         const draft = canEdit && savedDraft()
@@ -189,13 +230,11 @@ function noteSession(
             store(null)
           }
         }
-        onText(content.toString())
         onReady(doc)
       }
     }
   }
 
-  content.observe(() => onText(content.toString()))
   if (canEdit)
     doc.on('update', (bytes, origin) => {
       if (origin !== 'remote') enqueue(bytes)
@@ -205,17 +244,19 @@ function noteSession(
     if (!connected) connect()
     void flush()
   }
+  const leave = () => void flush(true)
   window.addEventListener('online', retry)
-  window.addEventListener('pagehide', flush)
+  window.addEventListener('pagehide', leave)
   return {
     retry,
     close() {
       disposed = true
-      stream.close()
+      stream?.close()
+      onBoardEvent?.(null)
       clearTimeout(connectTimer)
       window.removeEventListener('online', retry)
-      window.removeEventListener('pagehide', flush)
-      void flush()
+      window.removeEventListener('pagehide', leave)
+      leave()
       doc.destroy()
     },
   }
@@ -305,13 +346,36 @@ const Preview = memo(function Preview({ markdown }: { markdown: string }) {
   )
 })
 
-export default function NotesView(props: Props) {
-  return <Note key={JSON.stringify([props.project.id, props.actor, props.canEdit, props.room])} {...props} />
+function LivePreview({ doc }: { doc: Y.Doc }) {
+  const content = doc.getText('content')
+  const [text, setText] = useState(() => content.toString())
+  useEffect(() => {
+    const refresh = () => setText(content.toString())
+    content.observe(refresh)
+    refresh()
+    return () => content.unobserve(refresh)
+  }, [content])
+  const markdown = useDeferredValue(text)
+  return <Preview markdown={markdown} />
 }
 
-function Note({ project, actor, canEdit, room, compact = false }: Props) {
+export default function NotesView(props: Props) {
+  return (
+    <Note
+      key={JSON.stringify([
+        props.project.id,
+        props.actor,
+        props.canEdit,
+        props.room,
+        Boolean(props.onBoardEvent),
+      ])}
+      {...props}
+    />
+  )
+}
+
+function Note({ project, actor, canEdit, room, compact = false, onBoardEvent }: Props) {
   const [doc, setDoc] = useState<Y.Doc | null>(null)
-  const [text, setText] = useState('')
   const [save, setSave] = useState<SaveState>('saved')
   const [error, setError] = useState('')
   const [limit, setLimit] = useState(false)
@@ -322,22 +386,27 @@ function Note({ project, actor, canEdit, room, compact = false }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const editor = useRef<EditorView | null>(null)
   const retry = useRef<() => void>(null)
-  const preview = useDeferredValue(text)
+  const boardListener = useRef(onBoardEvent)
+  const watchBoard = Boolean(onBoardEvent)
   const editOnly = compact || (mode === 'split' && narrow)
   const current = canEdit ? (editOnly ? 'edit' : mode) : 'preview'
+
+  useEffect(() => {
+    boardListener.current = onBoardEvent
+  }, [onBoardEvent])
 
   useEffect(() => {
     const session = noteSession(
       { project: project.id, actor, canEdit, room },
       setDoc,
-      setText,
       setConnection,
       setSave,
       setError,
+      watchBoard ? (event) => boardListener.current?.(event) : undefined,
     )
     retry.current = session.retry
     return () => session.close()
-  }, [project.id, actor, canEdit, room])
+  }, [project.id, actor, canEdit, room, watchBoard])
 
   useEffect(() => {
     if (compact || !root.current || typeof ResizeObserver === 'undefined') return
@@ -473,7 +542,7 @@ function Note({ project, actor, canEdit, room, compact = false }: Props) {
           {canEdit && <div ref={host} className={styles.editor} hidden={current === 'preview'} />}
           {current !== 'edit' && (
             <article className={styles.preview} aria-label="노트 미리보기" tabIndex={0}>
-              <Preview markdown={preview} />
+              <LivePreview doc={doc} />
             </article>
           )}
         </div>

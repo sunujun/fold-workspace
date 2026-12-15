@@ -14,12 +14,13 @@ const project: Project = {
   roles: { u1: 'owner', u2: 'viewer' },
 }
 
-class Stream {
+class Stream extends EventTarget {
   static current: Stream
   onmessage: ((event: MessageEvent) => void) | null = null
   onerror: (() => void) | null = null
   closed = false
   constructor(readonly url: string) {
+    super()
     Stream.current = this
   }
   close() {
@@ -297,5 +298,146 @@ describe('공동 편집 체험', () => {
     leftStream.receive(doc)
     expect(left.state.doc.toString()).toBe('## 기획안 초안')
     expect(document.activeElement).toBe(right.contentDOM)
+  })
+})
+
+describe('연속 입력과 저장', () => {
+  it('먼저 보낸 요청이 대기 중이어도 페이지를 떠날 때 마지막 입력까지 함께 전송한다', async () => {
+    let finish!: (response: Response) => void
+    save.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = resolve
+        }),
+    )
+    render(<NotesView actor="u1" project={project} canEdit room="shared" compact />)
+    const doc = remote()
+    const view = editor()
+    act(() => view.dispatch({ changes: { from: 3, insert: ' 검토' } }))
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    act(() => view.dispatch({ changes: { from: 6, insert: ' 완료' } }))
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'))
+    })
+    // Browsers can discard this page without running any more response callbacks.
+    const lastRequest = save.mock.calls.at(-1)!
+    expect(lastRequest[0]).toBe('/api/notes?room=shared')
+    expect(lastRequest[1]?.keepalive).toBe(true)
+    const data = JSON.parse(String(lastRequest[1]?.body))
+    Y.applyUpdate(doc, Buffer.from(data.update, 'base64'))
+    expect(doc.getText('content').toString()).toBe('기획안 검토 완료')
+    await act(async () => finish(Response.json({ error: '이전 요청 오류' }, { status: 503 })))
+    expect(screen.getByRole('status').textContent).toBe('저장됨')
+    expect(sessionStorage.length).toBe(0)
+  })
+
+  it('유효성 검사 응답이 오기 전에 내용을 고쳤다면 수정본을 자동으로 다시 저장한다', async () => {
+    let finish!: (response: Response) => void
+    save.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = resolve
+        }),
+    )
+    render(<NotesView actor="u1" project={project} canEdit />)
+    const doc = remote()
+    const view = editor()
+    act(() => view.dispatch({ changes: { from: 3, insert: ' 너무 긴 초안' } }))
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    act(() => view.dispatch({ changes: { from: 3, to: view.state.doc.length, insert: ' 수정본' } }))
+    await act(async () => finish(Response.json({ error: '입력 한도를 초과했습니다.' }, { status: 400 })))
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
+    const data = JSON.parse(String(save.mock.calls[1][1]?.body))
+    Y.applyUpdate(doc, Buffer.from(data.update, 'base64'))
+    expect(doc.getText('content').toString()).toBe('기획안 수정본')
+    expect(sessionStorage.length).toBe(0)
+    expect(screen.getByRole('status').textContent).toBe('저장됨')
+  })
+
+  it('편집 전용 패널은 연속 입력 시 초안 쓰기를 묶고 미리보기 문자열을 만들지 않는다', async () => {
+    render(<NotesView actor="u1" project={project} canEdit compact />)
+    const doc = remote()
+    const view = editor()
+    const store = vi.spyOn(Storage.prototype, 'setItem')
+    const serialize = vi.spyOn(Y.Text.prototype as { toString: () => string }, 'toString')
+    try {
+      act(() => {
+        for (let index = 0; index < 64; index++)
+          view.dispatch({ changes: { from: view.state.doc.length, insert: '가' } })
+      })
+      await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+      const data = JSON.parse(String(save.mock.calls[0][1]?.body))
+      Y.applyUpdate(doc, Buffer.from(data.update, 'base64'))
+      expect(store.mock.calls.length).toBeLessThanOrEqual(2)
+      expect(serialize).not.toHaveBeenCalled()
+      expect(doc.getText('content').toString()).toBe('기획안' + '가'.repeat(64))
+    } finally {
+      store.mockRestore()
+      serialize.mockRestore()
+    }
+  })
+})
+
+describe('노트 연결의 보드 이벤트', () => {
+  const getClient = (stream: Stream) => new URL(stream.url, 'http://localhost').searchParams.get('client')
+  const board = () =>
+    new MessageEvent('board', { data: JSON.stringify({ revision: 9, online: ['u1', 'u3'] }) })
+
+  it('구독에만 클라이언트 ID를 붙이고 저장 주소와 본문, 초안 키는 그대로 사용한다', async () => {
+    const listener = vi.fn()
+    render(<NotesView project={project} actor="u1" room="shared" canEdit onBoardEvent={listener} />)
+    expect(getClient(Stream.current)).toMatch(/^[0-9a-f-]{36}$/)
+    remote()
+    expect(listener).not.toHaveBeenCalled()
+    act(() => editor().dispatch({ changes: { from: 3, insert: ' 수정' } }))
+    expect(sessionStorage.key(0)).toBe('fold:notes:actor=u1&project=orbit&room=shared')
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    const [url, request] = save.mock.calls[0]
+    expect(url).toBe('/api/notes?room=shared')
+    expect(JSON.parse(String(request?.body))).not.toHaveProperty('client')
+  })
+
+  it('이벤트 원본을 전달하고 이전 연결의 메시지를 차단하며 재연결하면 구독 ID를 유지한다', () => {
+    const listener = vi.fn()
+    const { unmount } = render(
+      <NotesView project={project} actor="u2" canEdit={false} onBoardEvent={listener} />,
+    )
+    const first = Stream.current
+    const event = board()
+    first.dispatchEvent(event)
+    expect(listener.mock.calls[0]?.[0]).toBe(event)
+    act(() => first.onerror?.())
+    expect(listener).toHaveBeenLastCalledWith(null)
+    first.dispatchEvent(board())
+    expect(listener).toHaveBeenCalledTimes(2)
+    fireEvent.click(screen.getByRole('button', { name: '다시 시도' }))
+    const current = Stream.current
+    expect(getClient(current)).toBe(getClient(first))
+    first.dispatchEvent(board())
+    remote('# 현재 노트')
+    expect(listener).toHaveBeenCalledTimes(2)
+    const next = board()
+    current.dispatchEvent(next)
+    expect(listener.mock.calls[2]?.[0]).toBe(next)
+    unmount()
+    current.dispatchEvent(board())
+    expect(listener).toHaveBeenCalledTimes(4)
+    expect(listener).toHaveBeenLastCalledWith(null)
+  })
+
+  it('부모가 콜백만 갱신하면 편집기를 다시 연결하지 않고 최신 콜백에 전달한다', () => {
+    const initial = vi.fn()
+    const latest = vi.fn()
+    const { rerender } = render(<NotesView project={project} actor="u1" canEdit onBoardEvent={initial} />)
+    const original = Stream.current
+    remote()
+    const view = editor()
+    rerender(<NotesView project={project} actor="u1" canEdit onBoardEvent={latest} />)
+    expect(Stream.current).toBe(original)
+    expect(editor()).toBe(view)
+    const event = board()
+    original.dispatchEvent(event)
+    expect(initial).not.toHaveBeenCalled()
+    expect(latest.mock.calls[0]?.[0]).toBe(event)
   })
 })

@@ -1,5 +1,5 @@
 'use client'
-import { useRef, useEffect, useState, type ReactNode } from 'react'
+import { useRef, useMemo, useEffect, useState, type ReactNode } from 'react'
 import { Check, Search, X, Link2, ExternalLink, ArrowRight, ClipboardList, FolderPlus } from 'lucide-react'
 import type { Action, Board, Project, Task } from '@/lib/model'
 import { smartSearch, statusNames } from '@/lib/meta'
@@ -82,6 +82,7 @@ export function Dialogs({
 }: DialogProps) {
   const [text, setText] = useState('')
   const [idx, setIdx] = useState(0)
+  const [limit, setLimit] = useState(80)
   const [name, setName] = useState(kind === 'create' ? '' : project.name)
   const [prefix, setPrefix] = useState('')
   const [color, setColor] = useState(kind === 'create' ? projectColors[0] : project.color)
@@ -90,13 +91,17 @@ export function Dialogs({
   const [copied, copy] = useState(false)
   const [all, showAll] = useState(false)
   const isOwner = project.roles[actor] === 'owner'
-  const tasks =
-    kind === 'me'
-      ? board.tasks.filter((t) => t.assignee === actor && (all || t.status !== 'done'))
-      : kind === 'search'
-        ? smartSearch(board, text)
-        : []
-  const shown = tasks.slice(0, 80)
+  const tasks = useMemo(
+    () =>
+      kind === 'me'
+        ? board.tasks.filter((t) => t.assignee === actor && (all || t.status !== 'done'))
+        : kind === 'search'
+          ? smartSearch(board, text)
+          : [],
+    [kind, actor, all, board, text],
+  )
+  const shown = tasks.slice(0, limit)
+  const current = Math.min(idx, Math.max(0, shown.length - 1))
   const linked =
     typeof window === 'undefined' ? '' : window.location.origin + '/?p=' + encodeURIComponent(project.id)
   const other =
@@ -116,8 +121,8 @@ export function Dialogs({
     }
   }
   useEffect(() => {
-    if (kind === 'search') document.getElementById('result-' + idx)?.scrollIntoView({ block: 'nearest' })
-  }, [idx, kind])
+    if (kind === 'search') document.getElementById('result-' + current)?.scrollIntoView({ block: 'nearest' })
+  }, [current, kind, text])
   return (
     <Modal title={panelTitles[kind]} close={close}>
       {kind === 'search' && (
@@ -131,14 +136,17 @@ export function Dialogs({
             onChange={(e) => {
               setText(e.target.value)
               setIdx(0)
+              setLimit(80)
             }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || !shown.length) return
               if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                 e.preventDefault()
-                setIdx((idx + shown.length + (e.key === 'ArrowDown' ? 1 : -1)) % shown.length)
+                const next = (current + tasks.length + (e.key === 'ArrowDown' ? 1 : -1)) % tasks.length
+                if (next >= limit) setLimit(80 * (Math.floor(next / 80) + 1))
+                setIdx(next)
               }
-              if (e.key === 'Enter' && shown[idx]) open(shown[idx])
+              if (e.key === 'Enter' && shown[current]) open(shown[current])
             }}
           />
           <kbd>esc</kbd>
@@ -160,7 +168,7 @@ export function Dialogs({
               <button
                 key={t.id}
                 id={'result-' + i}
-                className={'rowAction ' + (kind === 'search' && i === idx ? 'activeResult' : '')}
+                className={'rowAction ' + (kind === 'search' && i === current ? 'activeResult' : '')}
                 onClick={() => open(t)}
               >
                 <StatusGlyph status={t.status} />
@@ -180,7 +188,9 @@ export function Dialogs({
               </div>
             )}
             {tasks.length > shown.length && (
-              <p className="mutedText">검색어를 추가하면 결과를 좁힐 수 있습니다.</p>
+              <button className="rowAction" onClick={() => setLimit((l) => l + 80)}>
+                작업 더 보기 · {tasks.length - shown.length}개 남음
+              </button>
             )}
           </div>
         </>

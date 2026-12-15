@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   AlignLeft,
   ArrowUp,
@@ -27,7 +27,7 @@ import {
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { initialFields, labels, labelStyle, priorityNames, statusNames } from '../lib/meta'
-import type { Action, Board, Member, Priority, Project, Status, Task, TaskFields } from '../lib/model'
+import type { Action, Board, Check, Member, Priority, Project, Status, Task, TaskFields } from '../lib/model'
 import styles from './TaskEditor.module.css'
 
 type Confirmation = 'discard' | Extract<Action, { type: 'remove' }>
@@ -37,6 +37,8 @@ type Props = {
   project: Project
   actor: string
   task?: Task
+  deleted?: boolean
+  onDirtyChange?: (dirty: boolean) => void
   initialStatus: Status
   onClose: () => void
   onSave: (action: Action) => Promise<void>
@@ -68,7 +70,59 @@ const commentTime = new Intl.DateTimeFormat('ko-KR', {
   hour: 'numeric',
   minute: '2-digit',
 })
-const emptyDraft = { values: {} as Partial<TaskFields>, originals: {} as Partial<TaskFields> }
+type ScalarFields = Omit<TaskFields, 'checks'>
+const emptyDraft = { values: {} as Partial<ScalarFields>, originals: {} as Partial<ScalarFields> }
+type CheckEdit = { original: Check | undefined; value: Check | undefined }
+
+function sameCheck(a?: Check, b?: Check) {
+  return a?.done === b?.done && a?.text === b?.text
+}
+
+// Check IDs are stable across snapshots. Preserve both people's additions and only
+// ask for a decision when the same item was changed in incompatible ways.
+function mergeChecks(source: Check[], edits: Map<string, CheckEdit>) {
+  const items = new Map(source.map((item) => [item.id, item]))
+  const conflicts: string[] = []
+  let changed = false
+  for (const [id, { original, value }] of edits) {
+    const remote = items.get(id)
+    if (sameCheck(remote, value)) continue
+    changed = true
+    if (!sameCheck(remote, original)) conflicts.push(id)
+    if (value) items.set(id, value)
+    else items.delete(id)
+  }
+  return { items: changed ? [...items.values()] : source, changed, conflicts }
+}
+
+function submitKey(event: KeyboardEvent) {
+  // Some IMEs clear isComposing on the very keydown that commits the last syllable.
+  return event.key === 'Enter' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229
+}
+
+const DescriptionPreview = memo(function DescriptionPreview({ description }: { description: string }) {
+  return (
+    <div className={styles.markdown}>
+      {description ? (
+        <Markdown
+          remarkPlugins={[remarkGfm]}
+          skipHtml
+          components={{
+            a: (props) => (
+              <a href={props.href} target="_blank" rel="noreferrer">
+                {props.children}
+              </a>
+            ),
+          }}
+        >
+          {description}
+        </Markdown>
+      ) : (
+        <span className={styles.muted}>등록된 설명이 없습니다.</span>
+      )}
+    </div>
+  )
+})
 
 function Avatar({ member }: { member?: Member }) {
   return member ? (
@@ -115,14 +169,21 @@ function Choice({
   )
 }
 
-function same(a: unknown, b: unknown) {
-  return a === b || (Array.isArray(a) && Array.isArray(b) && JSON.stringify(a) === JSON.stringify(b))
-}
-
-export default function TaskEditor({ board, project, actor, task, initialStatus, onClose, onSave }: Props) {
+export default function TaskEditor({
+  board,
+  project,
+  actor,
+  task,
+  deleted = false,
+  onDirtyChange,
+  initialStatus,
+  onClose,
+  onSave,
+}: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const title = useRef<HTMLTextAreaElement>(null)
   const [draft, setDraft] = useState(emptyDraft)
+  const [checkEdits, setCheckEdits] = useState(new Map<string, CheckEdit>())
   const [newCheck, setNewCheck] = useState('')
   const [comment, setComment] = useState('')
   const [preview, setPreview] = useState(!!task?.description)
@@ -131,7 +192,8 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
   const [pending, setPending] = useState<Action['type'] | null>(null)
   const role = project.roles[actor]
   const editable = role === 'editor' || role === 'owner'
-  const confirm = editable || prompt === 'discard' ? prompt : null
+  const writable = editable && !deleted
+  const confirm = writable || prompt === 'discard' ? prompt : null
   const creating = !task
 
   useEffect(() => {
@@ -141,26 +203,64 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
     return () => node.close()
   }, [creating])
 
+  // When the server has the same edit, retire our local copy. Never acknowledge an
+  // optimistic snapshot that might still be rolled back after a failed request.
+  useEffect(() => {
+    if (!task || pending || error || deleted) return
+    setDraft((previous) => {
+      const matching = (Object.keys(previous.values) as (keyof ScalarFields)[]).filter(
+        (key) => previous.values[key] === task[key],
+      )
+      if (!matching.length) return previous
+      const values = { ...previous.values }
+      const originals = { ...previous.originals }
+      for (const key of matching) {
+        delete values[key]
+        delete originals[key]
+      }
+      return { values, originals }
+    })
+    setCheckEdits((previous) => {
+      if (!previous.size) return previous
+      const remote = new Map(task.checks.map((item) => [item.id, item]))
+      const next = new Map(previous)
+      for (const [id, change] of previous) {
+        if (sameCheck(change.value, remote.get(id))) next.delete(id)
+      }
+      return next.size === previous.size ? previous : next
+    })
+  }, [task, pending, error, deleted])
+
   // Untouched fields always follow the live board. Each edited field remembers what the user saw.
-  const source = task ?? initialFields(initialStatus)
-  const fields: TaskFields = { ...source, ...draft.values }
-  const changed = (Object.keys(draft.values) as (keyof TaskFields)[]).filter(
-    (key) => !same(fields[key], source[key]),
+  const defaults = useMemo(() => initialFields(initialStatus), [initialStatus])
+  const source = task ?? defaults
+  const checks = useMemo(() => mergeChecks(source.checks, checkEdits), [source.checks, checkEdits])
+  const fields: TaskFields = { ...source, ...draft.values, checks: checks.items }
+  const changed = (Object.keys(draft.values) as (keyof ScalarFields)[]).filter(
+    (key) => fields[key] !== source[key],
   )
-  const conflicts = changed.filter((key) => !same(source[key], draft.originals[key]))
-  const hasChanges = !!(changed.length || newCheck.trim())
+  const conflicts = changed.filter((key) => source[key] !== draft.originals[key])
+  const conflictNames = conflicts.map((key) => fieldNames[key])
+  if (checks.conflicts.length) conflictNames.push(fieldNames.checks)
+  const hasChanges = !!(changed.length || checks.changed || newCheck.trim())
+  const dirty = hasChanges || !!comment.trim() || !!pending
+  useEffect(() => {
+    onDirtyChange?.(dirty)
+  }, [dirty, onDirtyChange])
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange])
+
   const members = new Map(board.members.map((member) => [member.id, member]))
   const assignee = members.get(fields.assignee)
   const StatusIcon = statusIcons[fields.status]
   const PriorityIcon = priorityIcons[fields.priority]
   const checked = fields.checks.filter((check) => check.done).length
 
-  function edit<K extends keyof TaskFields>(key: K, value: TaskFields[K]) {
+  function edit<K extends keyof ScalarFields>(key: K, value: ScalarFields[K]) {
     setError('')
     setDraft((previous) => {
       const values = { ...previous.values }
       const originals = { ...previous.originals }
-      if (same(value, source[key])) {
+      if (value === source[key]) {
         delete values[key]
         delete originals[key]
       } else {
@@ -171,7 +271,27 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
     })
   }
 
+  function editCheck(id: string, value?: Check) {
+    setError('')
+    const remote = source.checks.find((item) => item.id === id)
+    setCheckEdits((previous) => {
+      const next = new Map(previous)
+      if (sameCheck(remote, value)) next.delete(id)
+      else next.set(id, { original: previous.has(id) ? previous.get(id)?.original : remote, value })
+      return next
+    })
+  }
+
   function resolveConflicts(keepLocal: boolean) {
+    if (checks.conflicts.length) {
+      const next = new Map(checkEdits)
+      const remote = new Map(source.checks.map((item) => [item.id, item]))
+      for (const id of checks.conflicts) {
+        if (keepLocal) next.set(id, { original: remote.get(id), value: next.get(id)?.value })
+        else next.delete(id)
+      }
+      setCheckEdits(next)
+    }
     const values = { ...draft.values }
     const originals = { ...draft.originals }
     for (const key of conflicts) {
@@ -193,7 +313,7 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
   }
 
   async function send(action: Action) {
-    if (pending || !editable) return
+    if (pending || !writable) return
     setPending(action.type)
     setError('')
     setConfirm(null)
@@ -204,6 +324,7 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
       } else if (action.type === 'update' && comment.trim()) {
         // Leave an unsent comment in place after saving the task.
         setDraft(emptyDraft)
+        setCheckEdits(new Map())
         setNewCheck('')
       } else onClose()
     } catch (reason) {
@@ -213,18 +334,19 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
     }
   }
 
-  function withNewCheck() {
-    return [...fields.checks, { id: crypto.randomUUID(), text: newCheck.trim(), done: false }]
+  function pendingCheck() {
+    return { id: crypto.randomUUID(), text: newCheck.trim(), done: false }
   }
 
   function addCheck() {
-    if (!newCheck.trim()) return
-    edit('checks', withNewCheck())
+    if (!writable || !newCheck.trim()) return
+    const item = pendingCheck()
+    editCheck(item.id, item)
     setNewCheck('')
   }
 
   function save() {
-    if (!editable || pending || conflicts.length) return
+    if (!writable || pending || conflictNames.length) return
     if (!fields.title.trim()) {
       setError('작업 제목을 입력해 주세요.')
       title.current?.focus()
@@ -235,12 +357,12 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
       return
     }
     const next = { ...fields, title: fields.title.trim() }
-    if (newCheck.trim()) next.checks = withNewCheck()
+    if (newCheck.trim()) next.checks = [...fields.checks, pendingCheck()]
     if (!task) {
       void send({ type: 'create', id: crypto.randomUUID(), projectId: project.id, fields: next })
     } else if (hasChanges) {
       const patch: Partial<TaskFields> = Object.fromEntries(changed.map((key) => [key, next[key]]))
-      if (newCheck.trim()) patch.checks = next.checks
+      if (checks.changed || newCheck.trim()) patch.checks = next.checks
       void send({ type: 'update', id: task.id, version: task.version, fields: patch })
     }
   }
@@ -281,7 +403,7 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
               aria-label="작업 삭제"
               title="작업 삭제"
               className={styles.delete}
-              disabled={!!pending || !!confirm}
+              disabled={!writable || !!pending || !!confirm}
               onClick={() => setConfirm({ type: 'remove', id: task.id, version: task.version })}
             >
               <Trash2 size={16} />
@@ -307,11 +429,12 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
               rows={1}
               maxLength={200}
               aria-label="작업 제목"
+              readOnly={deleted}
               placeholder="작업 제목을 입력하세요"
               value={fields.title}
               onChange={(event) => edit('title', event.target.value.replace(/[\r\n]+/g, ' '))}
               onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                if (submitKey(event)) {
                   event.preventDefault()
                   if (event.metaKey || event.ctrlKey) save()
                   else event.currentTarget.blur()
@@ -327,7 +450,7 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
               label="상태"
               value={fields.status}
               options={statusNames}
-              disabled={!editable}
+              disabled={!writable}
               onChange={(value) => edit('status', value as Status)}
             >
               <StatusIcon className={styles[fields.status]} size={16} strokeWidth={2.4} />
@@ -337,7 +460,7 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
               label="우선순위"
               value={fields.priority}
               options={priorityNames}
-              disabled={!editable}
+              disabled={!writable}
               onChange={(value) => edit('priority', value as Priority)}
             >
               <PriorityIcon className={styles[fields.priority]} size={17} strokeWidth={2.5} />
@@ -346,7 +469,7 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
             <Choice
               label="담당자"
               value={fields.assignee}
-              disabled={!editable}
+              disabled={!writable}
               options={{
                 '': '미지정',
                 ...Object.fromEntries(board.members.map((member) => [member.id, member.name])),
@@ -359,7 +482,7 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
             <Choice
               label="라벨"
               value={fields.label}
-              disabled={!editable}
+              disabled={!writable}
               options={{
                 '': '없음',
                 ...Object.fromEntries(
@@ -386,6 +509,7 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
                   <input
                     className={styles.date}
                     type="date"
+                    disabled={deleted}
                     aria-label={fieldNames[key]}
                     value={fields[key]}
                     onChange={(event) => edit(key, event.target.value)}
@@ -416,6 +540,7 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
               <textarea
                 className={styles.description}
                 aria-label="작업 설명"
+                readOnly={deleted}
                 maxLength={20000}
                 rows={4}
                 placeholder="작업 내용을 작성하세요. 마크다운을 사용할 수 있어요."
@@ -423,25 +548,7 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
                 onChange={(event) => edit('description', event.target.value)}
               />
             ) : (
-              <div className={styles.markdown}>
-                {fields.description ? (
-                  <Markdown
-                    remarkPlugins={[remarkGfm]}
-                    skipHtml
-                    components={{
-                      a: (props) => (
-                        <a href={props.href} target="_blank" rel="noreferrer">
-                          {props.children}
-                        </a>
-                      ),
-                    }}
-                  >
-                    {fields.description}
-                  </Markdown>
-                ) : (
-                  <span className={styles.muted}>등록된 설명이 없습니다.</span>
-                )}
-              </div>
+              <DescriptionPreview description={fields.description} />
             )}
           </section>
 
@@ -467,15 +574,8 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
                   <input
                     type="checkbox"
                     checked={check.done}
-                    disabled={!editable}
-                    onChange={() =>
-                      edit(
-                        'checks',
-                        fields.checks.map((item) =>
-                          item.id === check.id ? { ...item, done: !item.done } : item,
-                        ),
-                      )
-                    }
+                    disabled={!writable}
+                    onChange={() => editCheck(check.id, { ...check, done: !check.done })}
                   />
                   <span>{check.text}</span>
                 </label>
@@ -484,12 +584,8 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
                     type="button"
                     className={styles.delete}
                     aria-label={check.text + ' 삭제'}
-                    onClick={() =>
-                      edit(
-                        'checks',
-                        fields.checks.filter((item) => item.id !== check.id),
-                      )
-                    }
+                    disabled={deleted}
+                    onClick={() => editCheck(check.id)}
                   >
                     <X size={15} />
                   </button>
@@ -501,19 +597,20 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
                 <Plus size={16} />
                 <input
                   aria-label="체크리스트 항목 추가"
+                  readOnly={deleted}
                   value={newCheck}
                   maxLength={500}
                   placeholder="항목 추가"
                   onChange={(event) => setNewCheck(event.target.value)}
                   onKeyDown={(event) => {
-                    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                    if (submitKey(event)) {
                       event.preventDefault()
                       addCheck()
                     }
                   }}
                 />
                 {newCheck.trim() && (
-                  <button type="button" onClick={addCheck}>
+                  <button type="button" disabled={deleted} onClick={addCheck}>
                     추가
                   </button>
                 )}
@@ -551,15 +648,12 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
                       rows={1}
                       maxLength={4000}
                       aria-label="댓글"
+                      readOnly={deleted}
                       placeholder="댓글을 남겨 보세요"
                       value={comment}
                       onChange={(event) => setComment(event.target.value)}
                       onKeyDown={(event) => {
-                        if (
-                          event.key === 'Enter' &&
-                          (event.ctrlKey || event.metaKey) &&
-                          !event.nativeEvent.isComposing
-                        ) {
+                        if (submitKey(event) && (event.ctrlKey || event.metaKey)) {
                           event.preventDefault()
                           postComment()
                         }
@@ -569,7 +663,7 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
                       type="button"
                       aria-label="댓글 등록"
                       title="댓글 등록 (⌘/Ctrl + Enter)"
-                      disabled={!comment.trim() || !!pending}
+                      disabled={!writable || !comment.trim() || !!pending}
                       onClick={postComment}
                     >
                       <ArrowUp size={16} strokeWidth={2.4} />
@@ -582,9 +676,14 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
             </section>
           )}
         </div>
-        {editable && !confirm && !!conflicts.length && (
+        {deleted && pending !== 'remove' && !confirm && (
+          <div className={styles.error} role="alert">
+            <strong>다른 멤버가 이 작업을 삭제했습니다.</strong> 창을 닫기 전에 필요한 내용을 복사해 주세요.
+          </div>
+        )}
+        {writable && !confirm && !!conflictNames.length && (
           <div className={styles.conflict} role="alert">
-            <span>다른 멤버도 {conflicts.map((key) => fieldNames[key]).join(', ')} 항목을 수정했습니다.</span>
+            <span>다른 멤버도 {conflictNames.join(', ')} 항목을 수정했습니다.</span>
             <div>
               <button type="button" onClick={() => resolveConflicts(false)}>
                 최신 내용 반영
@@ -595,7 +694,7 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
             </div>
           </div>
         )}
-        {error && !confirm && (
+        {error && !deleted && !confirm && (
           <div role="alert" className={styles.error}>
             {error}
           </div>
@@ -635,7 +734,7 @@ export default function TaskEditor({ board, project, actor, task, initialStatus,
                   type="button"
                   className={styles.primary}
                   onClick={save}
-                  disabled={!!pending || !!conflicts.length || (!!task && !hasChanges)}
+                  disabled={!writable || !!pending || !!conflictNames.length || (!!task && !hasChanges)}
                 >
                   {pending === 'create' || pending === 'update'
                     ? '저장 중…'

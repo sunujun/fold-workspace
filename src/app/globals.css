@@ -1,29 +1,7 @@
 @font-face {
-  font-family: FoldSans;
-  src: url('../../node_modules/pretendard/dist/web/static/woff2-subset/Pretendard-Regular.subset.woff2')
-    format('woff2');
-  font-weight: 100 449;
-  font-display: swap;
-}
-@font-face {
-  font-family: FoldSans;
-  src: url('../../node_modules/pretendard/dist/web/static/woff2-subset/Pretendard-Medium.subset.woff2')
-    format('woff2');
-  font-weight: 450 549;
-  font-display: swap;
-}
-@font-face {
-  font-family: FoldSans;
-  src: url('../../node_modules/pretendard/dist/web/static/woff2-subset/Pretendard-SemiBold.subset.woff2')
-    format('woff2');
-  font-weight: 550 649;
-  font-display: swap;
-}
-@font-face {
-  font-family: FoldSans;
-  src: url('../../node_modules/pretendard/dist/web/static/woff2-subset/Pretendard-Bold.subset.woff2')
-    format('woff2');
-  font-weight: 650 900;
+  font-family: 'Fold UI';
+  src: url('./fonts/fold-ui.woff2') format('woff2');
+  font-weight: 45 920;
   font-display: swap;
 }
 :root {
@@ -67,7 +45,8 @@ html {
   height: 100%;
   font:
     14px/1.45 'Inter Variable',
-    FoldSans,
+    'Fold UI',
+    'Pretendard Variable',
     -apple-system,
     BlinkMacSystemFont,
     sans-serif;
@@ -145,7 +124,8 @@ p {
 kbd {
   font:
     500 11px/1.35 'Inter Variable',
-    FoldSans,
+    'Fold UI',
+    'Pretendard Variable',
     sans-serif;
   letter-spacing: 0;
   color: var(--muted);
@@ -1738,4 +1718,11 @@ kbd {
   .demoLink svg {
     display: block;
   }
+}
+.cardWindow {
+  position: relative;
+}
+.windowItem {
+  position: absolute;
+  inset: 0 0 auto;
 }

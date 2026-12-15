@@ -1,20 +1,22 @@
 import * as Y from 'yjs'
 import type { Project } from '@/lib/model'
-import { readBoard } from './store'
+import { readBoardAccess } from './store'
+import { eventStream } from './stream'
+import { listenBoard } from './events'
 import { transaction, workspace, WorkspaceError as NoteError } from './rooms'
 export { NoteError }
 
-function access(actor: unknown, id: unknown, write: boolean, room?: string): Project {
+function access(actor: unknown, id: unknown, write: boolean, room?: string) {
   if (!actor || typeof actor !== 'string' || !id || typeof id !== 'string')
     throw new NoteError(400, '프로젝트와 멤버를 선택해 주세요.')
-  const board = readBoard(room)
+  const board = readBoardAccess(room)
   if (!board.members.some((member) => member.id === actor))
     throw new NoteError(403, '워크스페이스 멤버를 확인해 주세요.')
   const project = board.projects.find((p) => p.id === id)
   if (!project) throw new NoteError(404, '프로젝트를 찾을 수 없습니다.')
   if (write && !['owner', 'editor'].includes(project.roles[actor]))
     throw new NoteError(403, '이 프로젝트의 노트를 편집할 권한이 없습니다.')
-  return project
+  return { project, revision: board.revision, actor }
 }
 
 function initialNote(project: Project) {
@@ -54,11 +56,12 @@ function decode(update: unknown) {
 // Rebuild from the latest durable state under the SQLite lock. Keeping the Yjs state (not
 // just the Markdown) preserves identities, deletions and out-of-order edits on reconnect.
 function snapshot(project: Project, room?: string, update?: Uint8Array): Uint8Array {
-  return transaction(room, 'notes.sqlite', (db) => {
+  return transaction(room, 'notes.sqlite', update ? 'write' : 'read', (db) => {
     const doc = new Y.Doc()
     try {
       db.exec('CREATE TABLE IF NOT EXISTS notes (project TEXT PRIMARY KEY, state BLOB NOT NULL)')
       const row = db.prepare('SELECT state FROM notes WHERE project = ?').get(project.id)
+      if (row && !update) return row.state as Uint8Array
       const text = doc.getText('content')
       if (row) Y.applyUpdate(doc, row.state as Uint8Array)
       else text.insert(0, initialNote(project))
@@ -99,47 +102,41 @@ function message(bytes: Uint8Array) {
 }
 
 export function editNote(actor: unknown, id: unknown, payload: unknown, room?: string) {
-  const project = access(actor, id, true, room)
+  const { project } = access(actor, id, true, room)
   const bytes = decode(payload)
-  snapshot(project, room, bytes)
+  const state = snapshot(project, room, bytes)
+  const listeners = workspace(room).streams.get(project.id)
+  if (!listeners) return
   const data = message(bytes)
-  workspace(room)
-    .streams.get(project.id)
-    ?.forEach((controller) => controller.enqueue(data))
+  let encoded: Uint8Array | undefined
+  const latest = () => (encoded ??= message(state))
+  for (const send of listeners) send(data, latest)
 }
 
-export function openNote(actor: string | null, id: string | null, signal: AbortSignal, room?: string) {
-  const project = access(actor, id, false, room)
+export function openNote(
+  actor: string | null,
+  id: string | null,
+  signal: AbortSignal,
+  room?: string,
+  client?: string,
+) {
+  if (client !== undefined && (!client || client.length > 128))
+    throw new NoteError(400, '접속 정보를 확인해 주세요.')
+  const { project, revision, actor: member } = access(actor, id, false, room)
   const initial = message(snapshot(project, room))
   const state = workspace(room)
   const { streams } = state
-  let cleanup: () => void
-  return new ReadableStream<Uint8Array>({
-    start(controller) {
-      if (signal.aborted) {
-        controller.close()
-        return
-      }
-      const listeners = streams.get(project.id) ?? new Set()
-      streams.set(project.id, listeners)
-      listeners.add(controller)
-      const timer = setInterval(() => controller.enqueue(encoder.encode(': keepalive\n\n')), 20_000)
-      function abort() {
-        cleanup()
-        controller.close()
-      }
-      cleanup = () => {
-        clearInterval(timer)
-        signal.removeEventListener('abort', abort)
-        state.lastUsed = Date.now()
-        listeners.delete(controller)
-        if (!listeners.size) streams.delete(project.id)
-      }
-      signal.addEventListener('abort', abort, { once: true })
-      controller.enqueue(initial)
-    },
-    cancel() {
-      cleanup()
-    },
+  return eventStream(signal, (send, close) => {
+    const listeners = streams.get(project.id) ?? new Set()
+    streams.set(project.id, listeners)
+    listeners.add(send)
+    send(initial)
+    const leaveBoard = client ? listenBoard(member, client, revision, room, send, close, true) : undefined
+    return () => {
+      leaveBoard?.()
+      state.lastUsed = Date.now()
+      listeners.delete(send)
+      if (!listeners.size) streams.delete(project.id)
+    }
   })
 }

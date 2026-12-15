@@ -69,11 +69,13 @@ npm run dev
 
 ### 긴 목록과 작은 화면
 
-목록과 타임라인은 작업이 80개를 넘을 때 보이는 영역 주변의 행만 렌더링합니다. [목록 테스트](tests/views.test.tsx)는 1,500개 작업을 전달했을 때 DOM에 생성된 행이 100개 미만인지 확인합니다. 무거운 문서 편집기와 작업 상세는 해당 화면을 열 때 불러옵니다. 휴대폰에서는 열을 좌우로 넘기거나 작업 상세에서 상태를 바꿀 수 있습니다.
+칸반은 한 열에 카드가 40개를 넘을 때, 목록과 타임라인은 작업이 80개를 넘을 때 보이는 영역 주변의 행만 렌더링합니다. [목록 테스트](tests/views.test.tsx)는 1,500개 작업을 전달했을 때 DOM에 생성된 행이 100개 미만인지 확인합니다. 무거운 문서 편집기와 작업 상세는 해당 화면을 열 때 불러옵니다. 휴대폰에서는 열을 좌우로 넘기거나 작업 상세에서 상태를 바꿀 수 있습니다.
 
 ## 검증
 
-로컬 운영용 빌드에서 Vitest 110개와 Chromium 브라우저 시나리오 12개를 통과했습니다. 브라우저 테스트용 임시 서버는 macOS·Linux·WSL의 셸을 사용합니다. Linux에서 시스템 라이브러리 설치가 필요하면 아래 설치 명령에 `--with-deps`를 추가하세요.
+[성능 측정과 재현한 버그](docs/debugging.md)에서 수정 전후 지표, 실험 조건, 원자료와 회귀 테스트를 확인할 수 있습니다.
+
+로컬에서 Vitest 137개와 운영용 빌드의 Chromium 브라우저 시나리오 18개를 통과했습니다. 브라우저 테스트용 임시 서버는 macOS·Linux·WSL의 셸을 사용합니다. Linux에서 시스템 라이브러리 설치가 필요하면 아래 설치 명령에 `--with-deps`를 추가하세요.
 
 ```sh
 npm run check
@@ -91,5 +93,7 @@ npx playwright test
 - 실시간 구독은 단일 Node.js 프로세스 안에서 공유됩니다. 여러 서버에서 운영하려면 인증된 세션, 영속 저장소, 인스턴스 간 이벤트 전달 방식이 필요합니다.
 
 ## 이미지와 글꼴
+
+초기 화면은 Pretendard를 기반으로 만든 [Fold UI](src/app/fonts/fold-ui.woff2)를 사용합니다. 바뀐 정적 문구에 맞춰 글꼴을 다시 만들 때만 Python과 `fonttools[woff]`를 설치하고 `python3 scripts/subset-font.py`를 실행합니다. 사용자 데이터는 글꼴 생성에 사용하지 않습니다.
 
 표지 풍경은 [생성 스크립트](scripts/landscape.mjs)로 그렸고 카드 일러스트는 SVG로 제작했습니다. 예시 프로필 사진은 Unsplash의 [사진 1](https://images.unsplash.com/photo-1500648767791-00dcc994a43e), [사진 2](https://images.unsplash.com/photo-1494790108377-be9c29b29330), [사진 3](https://images.unsplash.com/photo-1517841905240-472988babdf9), [사진 4](https://images.unsplash.com/photo-1506794778202-cad84cf45f1d), [사진 5](https://images.unsplash.com/photo-1534528741775-53994a69daeb)를 사용했습니다. 이름과 직무는 예시로 지었습니다. 글꼴 라이선스는 [Pretendard](public/licenses/Pretendard.txt)와 [Inter](public/licenses/Inter.txt)에서 확인할 수 있습니다.

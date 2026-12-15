@@ -7,13 +7,22 @@ export const dynamic = 'force-dynamic'
 export function GET(request: Request) {
   const query = new URL(request.url).searchParams
   return withRoom(request, (room) => {
-    return new Response(openNote(query.get('actor'), query.get('project'), request.signal, room), {
-      headers: {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache, no-transform',
-        'X-Accel-Buffering': 'no',
+    return new Response(
+      openNote(
+        query.get('actor'),
+        query.get('project'),
+        request.signal,
+        room,
+        query.get('client') ?? undefined,
+      ),
+      {
+        headers: {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          'X-Accel-Buffering': 'no',
+        },
       },
-    })
+    )
   })
 }
 

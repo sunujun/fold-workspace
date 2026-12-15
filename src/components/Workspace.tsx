@@ -106,8 +106,15 @@ function WorkspaceShell({ initial, route }: WorkspaceProps) {
   const [start] = useState(() => readRoute(initial, new URLSearchParams(route)))
   const [actor, as] = useState(start.actor)
   const [projectId, select] = useState(start.projectId)
-  const { board, save, connected, online } = useWorkspace(initial, actor)
   const [view, setView] = useState<View>(start.view)
+  const { board, save, connected, online, onBoardEvent } = useWorkspace(
+    initial,
+    actor,
+    undefined,
+    view === 'notes',
+  )
+  const [dirty, setDirty] = useState(false)
+  const editingUrl = useRef<string>('')
   const [filters, setFilters] = useState<Filters>(filterDefault)
   const [sort, setSort] = useState<SortMode>('manual')
   const [dialog, panel] = useState<Panel | null>(null)
@@ -154,7 +161,11 @@ function WorkspaceShell({ initial, route }: WorkspaceProps) {
     panel(kind)
     if (kind === 'activity') {
       markSeen(board.revision)
-      localStorage.setItem('fold.seen', String(board.revision))
+      try {
+        localStorage.setItem('fold.seen', String(board.revision))
+      } catch {
+        // The unread marker can still be cleared for this session.
+      }
     }
   }
   function updateURL(changes: Record<string, string>, replace = false) {
@@ -194,6 +205,7 @@ function WorkspaceShell({ initial, route }: WorkspaceProps) {
     updateURL({ p: t.projectId, task: t.id, view: t.projectId !== project.id ? '' : view }, true)
   }
   function dismiss() {
+    setDirty(false)
     edit(undefined)
     updateURL({ task: '' }, true)
   }
@@ -202,7 +214,23 @@ function WorkspaceShell({ initial, route }: WorkspaceProps) {
     close()
     edit({ status: s })
   }
+  useEffect(() => {
+    if (!editor) return
+    editingUrl.current = location.href
+    if (!dirty) return
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [editor, dirty])
   const readLocation = useEffectEvent(() => {
+    if (editor && dirty && !window.confirm('저장하지 않은 변경사항이 있어요. 저장하지 않고 이동할까요?')) {
+      history.pushState(null, '', editingUrl.current)
+      return
+    }
+    setDirty(false)
     const next = readRoute(board, new URL(location.href).searchParams)
     as(next.actor)
     select(next.projectId)
@@ -390,7 +418,7 @@ function WorkspaceShell({ initial, route }: WorkspaceProps) {
           </button>
           <button className="user" onClick={() => show('profile')} aria-label={'데모 멤버 전환, ' + me.name}>
             <span className="avatarWrap">
-              <img src={me.avatar} className="avatar" alt="" />
+              <img fetchPriority="low" decoding="async" src={me.avatar} className="avatar" alt="" />
               {connected && <i />}
             </span>
             <span className="rowText">
@@ -454,7 +482,14 @@ function WorkspaceShell({ initial, route }: WorkspaceProps) {
             </a>
             <button className="memberStrip" onClick={() => show('members')} aria-label="프로젝트 멤버">
               {board.members.slice(0, 4).map((m) => (
-                <img key={m.id} src={m.avatar} className="avatar" alt={m.name} />
+                <img
+                  fetchPriority="low"
+                  decoding="async"
+                  key={m.id}
+                  src={m.avatar}
+                  className="avatar"
+                  alt={m.name}
+                />
               ))}
               {board.members.length > 4 && <span>+{board.members.length - 4}</span>}
             </button>
@@ -613,7 +648,13 @@ function WorkspaceShell({ initial, route }: WorkspaceProps) {
           ) : view === 'timeline' ? (
             <TimelineView {...viewProps} />
           ) : (
-            <NotesView key={actor} project={project} actor={actor} canEdit={canEdit} />
+            <NotesView
+              key={actor}
+              onBoardEvent={onBoardEvent}
+              project={project}
+              actor={actor}
+              canEdit={canEdit}
+            />
           )}
         </div>
       </main>
@@ -639,6 +680,8 @@ function WorkspaceShell({ initial, route }: WorkspaceProps) {
           board={board}
           project={project}
           actor={actor}
+          deleted={!!editor.task && !activeTask}
+          onDirtyChange={setDirty}
           task={activeTask ?? editor.task}
           initialStatus={editor.status}
           onClose={dismiss}

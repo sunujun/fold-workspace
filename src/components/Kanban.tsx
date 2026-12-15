@@ -1,5 +1,6 @@
 'use client'
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
+import dynamic from 'next/dynamic'
 import {
   DndContext,
   MouseSensor,
@@ -120,7 +121,16 @@ function CardContent({ t, member }: { t: Task; member?: Member }) {
           : ArrowDown
   return (
     <>
-      {t.cover && <img src={t.cover} className="taskArt" alt="" draggable={false} />}
+      {t.cover && (
+        <img
+          fetchPriority="low"
+          decoding="async"
+          src={t.cover}
+          className="taskArt"
+          alt=""
+          draggable={false}
+        />
+      )}
       <div className="cardTop">
         {t.label && (
           <span className="label" style={labelStyle(t.label)}>
@@ -160,6 +170,8 @@ function CardContent({ t, member }: { t: Task; member?: Member }) {
         )}
         {member && (
           <img
+            fetchPriority="low"
+            decoding="async"
             className="avatar"
             src={member.avatar}
             alt={member.name}
@@ -214,13 +226,28 @@ function Card({
     </div>
   )
 }
+const CardWindow = dynamic(() => import('./CardWindow'))
+
 export default function Kanban({ tasks, members, onOpen, onAdd, onMove, canEdit, manual }: Props) {
   const [active, activate] = useState<Task>()
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 220, tolerance: 7 } }),
   )
-  const person = (task: Task) => members.find((m) => m.id === task.assignee)
+  const byMember = useMemo(() => new Map(members.map((m) => [m.id, m])), [members])
+  const person = (task: Task) => byMember.get(task.assignee)
+  const columns = useMemo(() => statuses.map((s) => tasks.filter((t) => t.status === s)), [tasks])
+  const renderCard = (t: Task) => (
+    <Card
+      key={t.id}
+      task={t}
+      member={person(t)}
+      edit={canEdit}
+      move={onMove}
+      open={() => onOpen(t)}
+      dragging={!!active}
+    />
+  )
   function end(e: DragEndEvent) {
     activate(undefined)
     if (!active || !e.over) return
@@ -254,21 +281,15 @@ export default function Kanban({ tasks, members, onOpen, onAdd, onMove, canEdit,
       onDragEnd={end}
     >
       <div className="boardGrid">
-        {statuses.map((s) => {
-          const list = tasks.filter((t) => t.status === s)
+        {statuses.map((s, index) => {
+          const list = columns[index]
           return (
             <Lane key={s} status={s} items={list.length} add={canEdit ? () => onAdd(s) : undefined}>
-              {list.map((t) => (
-                <Card
-                  key={t.id}
-                  task={t}
-                  member={person(t)}
-                  edit={canEdit}
-                  move={onMove}
-                  open={() => onOpen(t)}
-                  dragging={!!active}
-                />
-              ))}
+              {list.length > 40 ? (
+                <CardWindow tasks={list} active={active} render={renderCard} />
+              ) : (
+                list.map(renderCard)
+              )}
             </Lane>
           )
         })}

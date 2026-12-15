@@ -1,14 +1,14 @@
 import { broadcast } from '@/server/events'
 import { withRoom } from '@/server/rooms'
-import { readBoard, writeBoard } from '@/server/store'
+import { readBoardJSON, writeBoard } from '@/server/store'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
-const headers = { 'Cache-Control': 'no-store' }
+const headers = { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' }
 
 export function GET(request: Request) {
-  return withRoom(request, (room) => Response.json(readBoard(room), { headers }))
+  return withRoom(request, (room) => new Response(readBoardJSON(room), { headers }))
 }
 
 export async function POST(request: Request) {

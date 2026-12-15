@@ -152,3 +152,29 @@ it('cleans up heartbeat timers and subscriptions on abort or cancellation', asyn
   const update = capture(first.doc, () => first.content.insert(0, '다시 작성'))
   expect((await send(update)).status).toBe(200)
 })
+
+it('sends a compact catch-up snapshot to slow readers, retaining every incremental edit and deletion', async () => {
+  const writer = await connect()
+  const viewer = await connect('u5')
+  for (let i = 0; i < 12; i++) {
+    const update = capture(writer.doc, () => {
+      writer.content.insert(0, '수정' + i)
+      if (i % 2) writer.content.delete(writer.content.length - 1, 1)
+    })
+    expect((await send(update)).status).toBe(200)
+    expect(await writer.next()).toBe(writer.content.toString())
+  }
+  await viewer.next()
+  expect(await viewer.next()).toBe(writer.content.toString())
+  expect((await connect()).initial).toBe(writer.content.toString())
+})
+
+it('releases abandoned note streams and still accepts edits after the reader disappears', async () => {
+  vi.useFakeTimers()
+  const abandoned = await connect()
+  vi.advanceTimersByTime(120000)
+  expect(vi.getTimerCount()).toBe(0)
+  const update = capture(abandoned.doc, () => abandoned.content.insert(0, '이어 쓰기'))
+  expect((await send(update)).status).toBe(200)
+  expect((await connect()).initial).toContain('이어 쓰기')
+})

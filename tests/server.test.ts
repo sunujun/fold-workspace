@@ -1,5 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Action, Board } from '../src/lib/model'
 import { GET, POST } from '../src/app/api/board/route'
@@ -162,4 +163,63 @@ it('sends keepalives and stops the stream on disconnect', async () => {
 it('requires a known member and tab identifier for presence', async () => {
   expect((await open('unknown', 'a').response).status).toBe(403)
   expect((await open('u1', '').response).status).toBe(400)
+})
+
+it('a stalled board reader can catch up to the current revision without replaying a whole burst', async () => {
+  const slow = await stream('u1', 'slow')
+  const start = await slow.next()
+  const fast = await stream('u2', 'fast')
+  await fast.next()
+  for (let i = 0; i < 12; i++) {
+    const response = await write('u1', { type: 'comment', id: 'orbit-24', text: '진행 ' + i })
+    expect(response.status).toBe(200)
+    expect((await fast.next()).revision).toBe(start.revision + i + 1)
+  }
+  await slow.next()
+  expect(await slow.next()).toEqual({ revision: start.revision + 12, online: ['u1', 'u2'] })
+})
+
+it('drops abandoned event subscriptions without dropping actively drained peers', async () => {
+  vi.useFakeTimers()
+  const abandoned = await stream('u1', 'stale')
+  await abandoned.next()
+  vi.advanceTimersByTime(120000)
+  const healthy = await stream('u2', 'healthy')
+  expect((await healthy.next()).online).toEqual(['u2'])
+  expect(vi.getTimerCount()).toBe(1)
+  for (let i = 0; i < 6; i++) {
+    vi.advanceTimersByTime(20000)
+    expect(await healthy.chunk()).toMatch(/^:/)
+  }
+})
+
+it('reads the last committed snapshot while another SQLite connection holds a reserved write lock', async () => {
+  const initial = await read()
+  const db = new DatabaseSync(join(dir, 'board.sqlite'))
+  try {
+    db.exec('BEGIN IMMEDIATE')
+    db.prepare('UPDATE workspace SET board = ?').run(JSON.stringify({ ...initial, revision: 999 }))
+    expect(await read()).toEqual(initial)
+  } finally {
+    db.close()
+  }
+}, 10000)
+
+it('keeps a large activity history intact across reads, presence and subsequent writes', async () => {
+  const data = await read()
+  data.activity = Array.from({ length: 10_000 }, (_, i) => ({ ...data.activity[0], id: 'past-' + i }))
+  const db = new DatabaseSync(join(dir, 'board.sqlite'))
+  try {
+    db.prepare('UPDATE workspace SET board = ?').run(JSON.stringify(data))
+  } finally {
+    db.close()
+  }
+  const viewer = await stream('u1', 'read-large')
+  expect((await viewer.next()).revision).toBe(data.revision)
+  await viewer.reader.cancel()
+  expect((await read()).activity).toHaveLength(10000)
+  await write('u1', { type: 'comment', id: data.tasks[0].id, text: '추가' })
+  const saved = await read()
+  expect(saved.activity).toHaveLength(10001)
+  expect(saved.activity.at(-1)).toEqual(data.activity.at(-1))
 })
